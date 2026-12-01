@@ -31,6 +31,10 @@ function run(cmd: string, args: string[]): Promise<string> {
   return promise;
 }
 
+/** Filter ffmpeg untuk menjernihkan suara rapat (high-pass, denoise, soft gate, EQ vokal, leveling). */
+export const SPEECH_ENHANCE_AF =
+  "highpass=f=85,afftdn=nr=16:nf=-30:tn=1,agate=threshold=-42dB:ratio=2.5:attack=20:release=300:range=-9dB:knee=4,equalizer=f=280:t=q:w=1.2:g=-2.5,equalizer=f=3000:t=q:w=1.1:g=3,dynaudnorm=f=300:g=15:p=0.9:m=7:r=0.5:b=1,acompressor=threshold=-18dB:ratio=2.5:attack=10:release=150,loudnorm=I=-16:TP=-1.5:LRA=9";
+
 /**
  * Ekstrak jalur audio dari video/audio apa pun menjadi potongan MP3.
  * Media <= 15 menit menghasilkan tepat satu potongan.
@@ -39,7 +43,8 @@ function run(cmd: string, args: string[]): Promise<string> {
 export async function splitAudioIntoChunks(
   input: Buffer,
   originalFileName: string,
-  chunkSec = CHUNK_SEC
+  chunkSec = CHUNK_SEC,
+  enhanceAudio = false
 ): Promise<SplitResult> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "notulen-"));
   try {
@@ -60,10 +65,11 @@ export async function splitAudioIntoChunks(
     const segmentSec =
       totalDurationSec <= SINGLE_CHUNK_MAX_SEC ? Math.ceil(totalDurationSec) + 1 : chunkSec;
 
-    await run("ffmpeg", [
+    const ffmpegArgs = [
       "-y", "-v", "error",
       "-i", inputPath,
       "-vn",
+      ...(enhanceAudio ? ["-af", SPEECH_ENHANCE_AF] : []),
       "-ac", "1",
       "-ar", "16000",
       "-acodec", "libmp3lame", "-b:a", "32k",
@@ -71,7 +77,9 @@ export async function splitAudioIntoChunks(
       "-segment_time", String(segmentSec),
       "-reset_timestamps", "1",
       path.join(dir, "chunk_%03d.mp3"),
-    ]);
+    ];
+
+    await run("ffmpeg", ffmpegArgs);
 
     const names = (await fs.promises.readdir(dir))
       .filter((n) => /^chunk_\d+\.mp3$/.test(n))

@@ -6,6 +6,7 @@ import path from "path";
 import os from "os";
 import {
   CHUNK_SEC,
+  SPEECH_ENHANCE_AF,
   formatClock,
   shiftTimestamps,
   splitAudioIntoChunks,
@@ -18,7 +19,8 @@ export const maxDuration = 300;
 // Menghemat ukuran berkas 80-95% dan membuat gemini-3.5-transcribe bekerja dengan sempurna
 async function extractAudioFromVideoBuffer(
   videoBuffer: Buffer,
-  originalFileName: string
+  originalFileName: string,
+  enhanceAudio = false
 ): Promise<{ buffer: Buffer; mimeType: string; fileName: string; durationSec: number }> {
   const tempDir = os.tmpdir();
   const ext = path.extname(originalFileName) || ".mp4";
@@ -31,7 +33,18 @@ async function extractAudioFromVideoBuffer(
     await new Promise<void>((resolve, reject) => {
       execFile(
         "ffmpeg",
-        ["-y", "-i", inputPath, "-vn", "-acodec", "libmp3lame", "-q:a", "4", outputPath],
+        [
+          "-y",
+          "-i",
+          inputPath,
+          "-vn",
+          ...(enhanceAudio ? ["-af", SPEECH_ENHANCE_AF] : []),
+          "-acodec",
+          "libmp3lame",
+          "-q:a",
+          "4",
+          outputPath,
+        ],
         (error) => {
           if (error) {
             reject(error);
@@ -903,6 +916,7 @@ export async function POST(request: NextRequest) {
     let chunkDurationSec = 0;
     let preferredModel = "";
     let priorTail = "";
+    let enhanceAudio = false;
 
     const contentType = request.headers.get("content-type") || "";
 
@@ -921,6 +935,7 @@ export async function POST(request: NextRequest) {
       chunkDurationSec = parseFloat((formData.get("chunkDurationSec") as string) || "0") || 0;
       preferredModel = (formData.get("preferredModel") as string) || "";
       priorTail = (formData.get("priorTail") as string) || "";
+      enhanceAudio = (formData.get("enhanceAudio") as string) === "true";
 
       const uploadedFile = formData.get("file") as File | null;
       if (uploadedFile) {
@@ -945,6 +960,7 @@ export async function POST(request: NextRequest) {
       chunkDurationSec = Number(body.chunkDurationSec) || 0;
       preferredModel = body.preferredModel || "";
       priorTail = body.priorTail || "";
+      enhanceAudio = Boolean(body.enhanceAudio);
       if (mediaBase64) {
         fileBuffer = Buffer.from(mediaBase64, "base64");
       }
@@ -990,9 +1006,11 @@ export async function POST(request: NextRequest) {
           console.log(`Memecah audio ${fileName} (${mb} MB) per ${CHUNK_SEC / 60} menit...`);
           onProgress?.({
             percent: 30,
-            message: `Mengekstrak & mengompresi audio dari ${fileName} (${mb} MB)...`,
+            message: enhanceAudio
+              ? `Menjernihkan & mengompresi audio dari ${fileName} (${mb} MB)...`
+              : `Mengekstrak & mengompresi audio dari ${fileName} (${mb} MB)...`,
           });
-          const split = await splitAudioIntoChunks(fileBuffer, fileName);
+          const split = await splitAudioIntoChunks(fileBuffer, fileName, CHUNK_SEC, enhanceAudio);
           audioChunks = split.chunks;
           mediaDurationSec = split.totalDurationSec;
           mediaType = "audio";
@@ -1011,7 +1029,7 @@ export async function POST(request: NextRequest) {
         }
       } else if (fileBuffer && (mediaType === "video" || mediaMimeType.startsWith("video/"))) {
         try {
-          const extracted = await extractAudioFromVideoBuffer(fileBuffer, fileName);
+          const extracted = await extractAudioFromVideoBuffer(fileBuffer, fileName, enhanceAudio);
           fileBuffer = extracted.buffer;
           mediaMimeType = extracted.mimeType;
           mediaType = "audio";

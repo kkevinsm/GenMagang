@@ -273,6 +273,17 @@ export default function NotulenPage() {
   } | null>(null);
   const [transcriptionResult, setTranscriptionResult] = useState<string>("");
   const [transcriptionModel, setTranscriptionModel] = useState<string>("");
+  const [enhanceAudio, setEnhanceAudio] = useState<boolean>(true);
+
+  const handleToggleEnhanceAudio = () => {
+    setEnhanceAudio((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("notugen_enhance_audio", next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  };
 
   // Settings
   const [showApiKey, setShowApiKey] = useState(false);
@@ -280,6 +291,15 @@ export default function NotulenPage() {
 
   // --- INITIAL DATA LOADING ---
   useEffect(() => {
+    try {
+      const storedEnhance = localStorage.getItem("notugen_enhance_audio");
+      if (storedEnhance === "0") {
+        setEnhanceAudio(false);
+      } else if (storedEnhance === "1") {
+        setEnhanceAudio(true);
+      }
+    } catch {}
+
     // 1. Folders
     try {
       const storedFolders = localStorage.getItem(STORAGE_KEY_FOLDERS) || localStorage.getItem(LEGACY_STORAGE_KEY_FOLDERS);
@@ -1062,7 +1082,8 @@ export default function NotulenPage() {
     let currentPct = 5;
     const isVideoFileInit =
       attachment?.type === "video" || (rawFile ? rawFile.type.startsWith("video/") : false);
-    const willExtractLocally = Boolean(rawFile) && (totalBytes > 3.5 * 1024 * 1024 || isVideoFileInit);
+    const willExtractLocally =
+      Boolean(rawFile) && (totalBytes > 3.5 * 1024 * 1024 || isVideoFileInit || enhanceAudio);
     setUploadProgress({
       percent: currentPct,
       loadedMb: (totalMb * currentPct) / 100,
@@ -1071,7 +1092,9 @@ export default function NotulenPage() {
     });
     setTranscriptionProgress(
       willExtractLocally
-        ? `Menyiapkan ekstraksi audio di browser (${totalMb.toFixed(1)} MB)...`
+        ? enhanceAudio
+          ? `Menyiapkan audio enhancement di browser (${totalMb.toFixed(1)} MB)...`
+          : `Menyiapkan ekstraksi audio di browser (${totalMb.toFixed(1)} MB)...`
         : `Mempersiapkan berkas media (${totalMb.toFixed(1)} MB)...`
     );
 
@@ -1093,21 +1116,26 @@ export default function NotulenPage() {
       const VERCEL_SAFE_UPLOAD_BYTES = 3.5 * 1024 * 1024;
       const isVideoFile =
         attachment?.type === "video" || (rawFile ? rawFile.type.startsWith("video/") : false);
-      const needsClientSplit = Boolean(rawFile) && (totalBytes > VERCEL_SAFE_UPLOAD_BYTES || isVideoFile);
+      const needsClientSplit =
+        Boolean(rawFile) && (totalBytes > VERCEL_SAFE_UPLOAD_BYTES || isVideoFile || enhanceAudio);
 
       if (needsClientSplit && rawFile) {
         let clientChunks: ClientAudioChunk[] | null = null;
         try {
-          const extracted = await extractAudioChunksInBrowser(rawFile, (pct, msg) => {
-            currentPct = Math.max(currentPct, pct);
-            setUploadProgress({
-              percent: currentPct,
-              loadedMb: (totalMb * currentPct) / 100,
-              totalMb: Math.max(0.01, totalMb),
-              phase: "extracting",
-            });
-            setTranscriptionProgress(msg);
-          });
+          const extracted = await extractAudioChunksInBrowser(
+            rawFile,
+            (pct, msg) => {
+              currentPct = Math.max(currentPct, pct);
+              setUploadProgress({
+                percent: currentPct,
+                loadedMb: (totalMb * currentPct) / 100,
+                totalMb: Math.max(0.01, totalMb),
+                phase: "extracting",
+              });
+              setTranscriptionProgress(msg);
+            },
+            { enhanceAudio }
+          );
           if (extracted.chunks.length > 0 && extracted.chunks.every((c) => c.blob.size <= 4 * 1024 * 1024)) {
             clientChunks = extracted.chunks;
           }
@@ -1310,6 +1338,7 @@ export default function NotulenPage() {
         formData.append("mediaMimeType", attachment?.mimeType || rawFile.type || "video/mp4");
         formData.append("fileName", attachment?.fileName || rawFile.name || "recording.mp4");
         formData.append("contextNotes", transcriptionResult ? "" : rawNotesInput.trim());
+        formData.append("enhanceAudio", enhanceAudio ? "true" : "false");
         xhr.send(formData);
       } else {
         xhr.setRequestHeader("Content-Type", "application/json");
@@ -1321,6 +1350,7 @@ export default function NotulenPage() {
             mediaBase64: attachment?.base64 || "",
             fileName: attachment?.fileName || "recording.mp4",
             contextNotes: transcriptionResult ? "" : rawNotesInput.trim(),
+            enhanceAudio,
           })
         );
       }
@@ -3014,6 +3044,65 @@ PENTING:
                               </div>
                             )}
 
+                            {/* Audio Enhancement Toggle */}
+                            {!isTranscribing && (
+                              <div
+                                style={{
+                                  marginTop: '10px',
+                                  padding: '8px 12px',
+                                  background: enhanceAudio ? '#f0fdf4' : '#f8fafc',
+                                  border: `1px solid ${enhanceAudio ? '#bbf7d0' : '#e2e8f0'}`,
+                                  borderRadius: '10px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '10px',
+                                }}
+                              >
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                  <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a' }}>
+                                    Audio Enhancement
+                                  </span>
+                                  <span style={{ fontSize: '0.7rem', color: '#475569' }}>
+                                    Kurangi noise ruangan & perjelas suara pembicara sebelum transkrip
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={enhanceAudio}
+                                  aria-label="Aktifkan Audio Enhancement"
+                                  onClick={handleToggleEnhanceAudio}
+                                  style={{
+                                    position: 'relative',
+                                    width: '40px',
+                                    height: '22px',
+                                    flexShrink: 0,
+                                    borderRadius: '9999px',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    background: enhanceAudio ? '#10b981' : '#cbd5e1',
+                                    transition: 'background 180ms ease',
+                                    padding: 0,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      position: 'absolute',
+                                      top: '2px',
+                                      left: enhanceAudio ? '20px' : '2px',
+                                      width: '18px',
+                                      height: '18px',
+                                      borderRadius: '9999px',
+                                      background: '#ffffff',
+                                      boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                                      transition: 'left 180ms ease',
+                                    }}
+                                  />
+                                </button>
+                              </div>
+                            )}
+
                             {/* Transcribe Button for Audio */}
                             {!isTranscribing && !transcriptionResult && (
                               <button
@@ -3158,6 +3247,65 @@ PENTING:
                                 <span style={{ fontSize: '0.72rem', color: '#1e40af', display: 'block', marginTop: '6px' }}>
                                   {transcriptionProgress || 'Mentranskripsi percakapan audio & visual video rapat...'}
                                 </span>
+                              </div>
+                            )}
+
+                            {/* Audio Enhancement Toggle for Video */}
+                            {!isTranscribing && (
+                              <div
+                                style={{
+                                  marginTop: '10px',
+                                  padding: '8px 12px',
+                                  background: enhanceAudio ? '#f0fdf4' : '#f8fafc',
+                                  border: `1px solid ${enhanceAudio ? '#bbf7d0' : '#e2e8f0'}`,
+                                  borderRadius: '10px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '10px',
+                                }}
+                              >
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                  <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a' }}>
+                                    Audio Enhancement
+                                  </span>
+                                  <span style={{ fontSize: '0.7rem', color: '#475569' }}>
+                                    Kurangi noise ruangan & perjelas suara pembicara sebelum transkrip
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={enhanceAudio}
+                                  aria-label="Aktifkan Audio Enhancement"
+                                  onClick={handleToggleEnhanceAudio}
+                                  style={{
+                                    position: 'relative',
+                                    width: '40px',
+                                    height: '22px',
+                                    flexShrink: 0,
+                                    borderRadius: '9999px',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    background: enhanceAudio ? '#10b981' : '#cbd5e1',
+                                    transition: 'background 180ms ease',
+                                    padding: 0,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      position: 'absolute',
+                                      top: '2px',
+                                      left: enhanceAudio ? '20px' : '2px',
+                                      width: '18px',
+                                      height: '18px',
+                                      borderRadius: '9999px',
+                                      background: '#ffffff',
+                                      boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                                      transition: 'left 180ms ease',
+                                    }}
+                                  />
+                                </button>
                               </div>
                             )}
 
