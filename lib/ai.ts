@@ -1,5 +1,10 @@
 export type AIProvider = "auto" | "openai" | "anthropic" | "xai" | "gemini";
 
+export interface AIImagePart {
+  mimeType: string;
+  data: string;
+}
+
 export interface AIProviderConfig {
   id: "openai" | "anthropic" | "xai" | "gemini";
   name: string;
@@ -168,17 +173,29 @@ async function callOpenAICompatible(
   systemInstruction: string,
   userPrompt: string,
   timeoutMs = 18000,
-  useJsonFormat = true
+  useJsonFormat = true,
+  images?: AIImagePart[]
 ): Promise<{ text?: string; error?: string; status?: number }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const userContent: any =
+      images && images.length > 0
+        ? [
+            { type: "text", text: userPrompt },
+            ...images.map((img) => ({
+              type: "image_url",
+              image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+            })),
+          ]
+        : userPrompt;
+
     const bodyPayload: any = {
       model,
       messages: [
         { role: "system", content: systemInstruction },
-        { role: "user", content: userPrompt },
+        { role: "user", content: userContent },
       ],
       temperature: 0.3,
     };
@@ -218,12 +235,28 @@ async function callAnthropic(
   model: string,
   systemInstruction: string,
   userPrompt: string,
-  timeoutMs = 18000
+  timeoutMs = 18000,
+  images?: AIImagePart[]
 ): Promise<{ text?: string; error?: string; status?: number }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const userContent: any =
+      images && images.length > 0
+        ? [
+            ...images.map((img) => ({
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: img.mimeType,
+                data: img.data,
+              },
+            })),
+            { type: "text", text: userPrompt },
+          ]
+        : userPrompt;
+
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -235,7 +268,7 @@ async function callAnthropic(
         model,
         max_tokens: 4096,
         system: systemInstruction,
-        messages: [{ role: "user", content: userPrompt }],
+        messages: [{ role: "user", content: userContent }],
         temperature: 0.3,
       }),
       signal: controller.signal,
@@ -262,12 +295,25 @@ async function callGemini(
   model: string,
   systemInstruction: string,
   userPrompt: string,
-  timeoutMs = 45000
+  timeoutMs = 45000,
+  images?: AIImagePart[]
 ): Promise<{ text?: string; error?: string; status?: number }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const parts: any[] = [{ text: userPrompt }];
+    if (images && images.length > 0) {
+      for (const img of images) {
+        parts.push({
+          inlineData: {
+            mimeType: img.mimeType,
+            data: img.data,
+          },
+        });
+      }
+    }
+
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const res = await fetch(url, {
       method: "POST",
@@ -278,7 +324,7 @@ async function callGemini(
         },
         contents: [
           {
-            parts: [{ text: userPrompt }],
+            parts,
           },
         ],
         generationConfig: {
@@ -314,6 +360,7 @@ export async function generateWithAI({
   userPrompt,
   preferredModel,
   timeoutMs = 60000,
+  images,
 }: {
   apiKey: string;
   provider?: string;
@@ -321,6 +368,7 @@ export async function generateWithAI({
   userPrompt: string;
   preferredModel?: string;
   timeoutMs?: number;
+  images?: AIImagePart[];
 }): Promise<{
   text: string;
   model: string;
@@ -353,7 +401,8 @@ export async function generateWithAI({
         systemInstruction,
         userPrompt,
         timeoutMs,
-        true
+        true,
+        images
       );
     } else if (activeProvider === "xai") {
       result = await callOpenAICompatible(
@@ -363,12 +412,13 @@ export async function generateWithAI({
         systemInstruction,
         userPrompt,
         timeoutMs,
-        false
+        false,
+        images
       );
     } else if (activeProvider === "anthropic") {
-      result = await callAnthropic(apiKey, model, systemInstruction, userPrompt, timeoutMs);
+      result = await callAnthropic(apiKey, model, systemInstruction, userPrompt, timeoutMs, images);
     } else {
-      result = await callGemini(apiKey, model, systemInstruction, userPrompt, timeoutMs);
+      result = await callGemini(apiKey, model, systemInstruction, userPrompt, timeoutMs, images);
     }
 
     if (result.text) {

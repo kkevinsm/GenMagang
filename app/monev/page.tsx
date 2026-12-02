@@ -35,6 +35,74 @@ interface MonevHistoryItem {
   summary: string;
 }
 
+interface ScreenshotItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  data: string;
+  previewUrl: string;
+  sizeBytes: number;
+}
+
+const MAX_SCREENSHOTS = 10;
+const MAX_SCREENSHOT_DIMENSION = 1440;
+const SCREENSHOT_JPEG_QUALITY = 0.82;
+
+function compressScreenshotFile(file: File): Promise<ScreenshotItem> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        const scale = Math.min(
+          1,
+          MAX_SCREENSHOT_DIMENSION / Math.max(img.width || 1, img.height || 1)
+        );
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          throw new Error("Canvas context unavailable");
+        }
+
+        // Fill white background so transparent PNG screenshots convert cleanly to JPEG
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL("image/jpeg", SCREENSHOT_JPEG_QUALITY);
+        const base64Data = dataUrl.split(",")[1] || "";
+        const estimatedBytes = Math.round((base64Data.length * 3) / 4);
+
+        resolve({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name || "screenshot.jpg",
+          mimeType: "image/jpeg",
+          data: base64Data,
+          previewUrl: dataUrl,
+          sizeBytes: estimatedBytes,
+        });
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Gagal membaca gambar ${file.name || ""}`.trim()));
+    };
+
+    img.src = objectUrl;
+  });
+}
+
 const MONEV_HISTORY_STORAGE_KEY = "genmonev_submit_history";
 const MONEV_DRAFT_STORAGE_KEY = "genmonev_draft_input";
 
@@ -251,6 +319,13 @@ export default function GenMonevDashboard() {
   const [showAllHistory, setShowAllHistory] = useState(false);
   const draftRestoredRef = useRef(false);
 
+  // ─── Work Screenshots State ───
+  const [screenshots, setScreenshots] = useState<ScreenshotItem[]>([]);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [compressingImages, setCompressingImages] = useState(false);
+  const [screenshotNotice, setScreenshotNotice] = useState("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   // Load saved data from localStorage
   useEffect(() => {
     const savedApiKey = localStorage.getItem("monev_api_key");
@@ -433,8 +508,79 @@ export default function GenMonevDashboard() {
     setSubmitResult(null);
   };
 
+  const addScreenshotFiles = useCallback(
+    async (incoming: FileList | File[]) => {
+      const imageFiles = Array.from(incoming).filter((file) =>
+        file.type.startsWith("image/")
+      );
+      if (imageFiles.length === 0) {
+        setScreenshotNotice("Hanya file gambar (PNG, JPG, WebP) yang didukung.");
+        return;
+      }
+
+      const remainingSlots = MAX_SCREENSHOTS - screenshots.length;
+      if (remainingSlots <= 0) {
+        setScreenshotNotice(`Maksimal ${MAX_SCREENSHOTS} screenshot per generate.`);
+        return;
+      }
+
+      const filesToProcess = imageFiles.slice(0, remainingSlots);
+      if (imageFiles.length > remainingSlots) {
+        setScreenshotNotice(
+          `Maksimal ${MAX_SCREENSHOTS} screenshot. ${imageFiles.length - remainingSlots} gambar dilewati.`
+        );
+      } else {
+        setScreenshotNotice("");
+      }
+
+      setCompressingImages(true);
+      try {
+        const compressed = await Promise.all(
+          filesToProcess.map((file) => compressScreenshotFile(file))
+        );
+        setScreenshots((prev) => [...prev, ...compressed].slice(0, MAX_SCREENSHOTS));
+      } catch (err) {
+        setScreenshotNotice(
+          err instanceof Error ? err.message : "Gagal memproses screenshot."
+        );
+      } finally {
+        setCompressingImages(false);
+      }
+    },
+    [screenshots.length]
+  );
+
+  // Support global Cmd+V / Ctrl+V clipboard screenshot paste when status is Hadir
+  useEffect(() => {
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      if (status !== "Hadir") return;
+      if (showApiKeyModal || showKemnakerModal || showExtensionModal) return;
+
+      const items = e.clipboardData?.items;
+      if (!items) return;
+
+      const pastedImages: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) pastedImages.push(file);
+        }
+      }
+
+      if (pastedImages.length > 0) {
+        e.preventDefault();
+        addScreenshotFiles(pastedImages);
+      }
+    };
+
+    window.addEventListener("paste", handleWindowPaste);
+    return () => window.removeEventListener("paste", handleWindowPaste);
+  }, [status, showApiKeyModal, showKemnakerModal, showExtensionModal, addScreenshotFiles]);
+
   const handleGenerate = useCallback(async () => {
-    if (!aktivitas.trim()) return;
+    const hasText = Boolean(aktivitas.trim());
+    const hasImages = status === "Hadir" && screenshots.length > 0;
+    if (!hasText && !hasImages) return;
 
     setLoading(true);
     setError("");
@@ -447,6 +593,9 @@ export default function GenMonevDashboard() {
         body: JSON.stringify({
           status,
           aktivitas: aktivitas.trim(),
+          images: hasImages
+            ? screenshots.map(({ mimeType, data }) => ({ mimeType, data }))
+            : undefined,
           customApiKey: apiKey || undefined,
         }),
       });
@@ -463,7 +612,7 @@ export default function GenMonevDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [aktivitas, status, apiKey]);
+  }, [aktivitas, status, screenshots, apiKey]);
 
   const handleSubmitToMonev = async () => {
     if (!kemnakerToken) {
@@ -979,7 +1128,147 @@ ${report.alasan_tidak_hadir || ""}`;
                       <span className="ml-2 text-emerald-600/80 font-medium">&middot; Draft tersimpan otomatis</span>
                     )}
                   </span>
-                  <span className="hidden sm:inline">Tekan tombol di bawah untuk menyusun narasi formal</span>
+                  <span className="hidden sm:inline">Bisa diisi teks, screenshot, atau keduanya</span>
+                </div>
+
+                {/* Screenshot Pekerjaan Dropzone (Opsional) */}
+                <div className="pt-3 border-t border-surface-100 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-primary-800">
+                        Screenshot Pekerjaan
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                        {screenshots.length}/{MAX_SCREENSHOTS}
+                      </span>
+                    </div>
+                    {screenshots.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScreenshots([]);
+                          setScreenshotNotice("");
+                        }}
+                        className="text-[11px] text-surface-400 hover:text-red-500 transition-colors cursor-pointer"
+                      >
+                        Hapus Semua
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        addScreenshotFiles(e.target.files);
+                      }
+                      e.target.value = "";
+                    }}
+                  />
+
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (screenshots.length < MAX_SCREENSHOTS) {
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.key === "Enter" || e.key === " ") && screenshots.length < MAX_SCREENSHOTS) {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (screenshots.length < MAX_SCREENSHOTS) {
+                        setIsDraggingOver(true);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      setIsDraggingOver(false);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingOver(false);
+                      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                        addScreenshotFiles(e.dataTransfer.files);
+                      }
+                    }}
+                    className={`rounded-xl border-2 border-dashed px-4 py-3.5 text-center transition-all ${
+                      screenshots.length >= MAX_SCREENSHOTS
+                        ? "border-slate-200 bg-slate-50/70 opacity-60 cursor-not-allowed"
+                        : isDraggingOver
+                        ? "border-emerald-500 bg-emerald-50/80 scale-[1.01] cursor-copy"
+                        : "border-surface-200 bg-surface-50/50 hover:border-emerald-400 hover:bg-emerald-50/30 cursor-pointer"
+                    }`}
+                  >
+                    <div className="flex flex-col items-center gap-1">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-surface-700">
+                        <i
+                          className={`mdi ${
+                            compressingImages
+                              ? "mdi-loading mdi-spin text-emerald-600"
+                              : "mdi-image-multiple-outline text-emerald-600"
+                          } text-base`}
+                        />
+                        <span>
+                          {compressingImages
+                            ? "Mengompres screenshot..."
+                            : screenshots.length >= MAX_SCREENSHOTS
+                            ? `Batas ${MAX_SCREENSHOTS} screenshot tercapai`
+                            : "Pilih gambar, drag & drop, atau tekan Cmd+V / Ctrl+V"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-surface-400">
+                        Maks. {MAX_SCREENSHOTS} screenshot &middot; Otomatis dikompres agar cepat dirangkum AI
+                      </p>
+                    </div>
+                  </div>
+
+                  {screenshotNotice && (
+                    <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                      {screenshotNotice}
+                    </p>
+                  )}
+
+                  {screenshots.length > 0 && (
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                      {screenshots.map((shot, idx) => (
+                        <div
+                          key={shot.id}
+                          className="relative group rounded-lg overflow-hidden border border-surface-200 bg-slate-100"
+                        >
+                          <img
+                            src={shot.previewUrl}
+                            alt={`Screenshot ${idx + 1}`}
+                            className="w-full h-16 object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setScreenshots((prev) => prev.filter((item) => item.id !== shot.id));
+                              setScreenshotNotice("");
+                            }}
+                            title="Hapus screenshot"
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 text-white hover:bg-red-600 flex items-center justify-center text-xs transition-colors cursor-pointer"
+                          >
+                            <i className="mdi mdi-close text-xs" />
+                          </button>
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-900/70 text-white text-[9px] font-mono">
+                            #{idx + 1} &middot; {Math.max(1, Math.round(shot.sizeBytes / 1024))}KB
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : status === "Tidak Hadir Dengan Keterangan" ? (
@@ -1020,11 +1309,19 @@ ${report.alasan_tidak_hadir || ""}`;
                 id="generate-button"
                 type="button"
                 onClick={handleGenerate}
-                disabled={loading || !aktivitas.trim()}
+                disabled={
+                  loading ||
+                  compressingImages ||
+                  (status === "Tidak Hadir Dengan Keterangan"
+                    ? !aktivitas.trim()
+                    : !aktivitas.trim() && screenshots.length === 0)
+                }
                 className={`w-full px-5 py-3.5 rounded-full font-bold text-sm transition-[filter,box-shadow,background-color,border-color] duration-200 flex items-center justify-center gap-2 ${
-                  loading
+                  loading || compressingImages
                     ? "bg-slate-100 text-slate-400 border border-slate-200 cursor-wait"
-                    : !aktivitas.trim()
+                    : (status === "Tidak Hadir Dengan Keterangan"
+                        ? !aktivitas.trim()
+                        : !aktivitas.trim() && screenshots.length === 0)
                     ? "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"
                     : status === "Tidak Hadir Dengan Keterangan"
                     ? "bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-[0_4px_14px_rgba(245,158,11,0.28)] hover:brightness-105 hover:shadow-[0_6px_20px_rgba(245,158,11,0.35)] active:brightness-95 cursor-pointer"

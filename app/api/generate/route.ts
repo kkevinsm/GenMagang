@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { generateWithAI, detectProvider, AI_PROVIDERS } from "@/lib/ai";
+import { generateWithAI, AI_PROVIDERS, type AIImagePart } from "@/lib/ai";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 const SYSTEM_INSTRUCTION_HADIR = `Kamu adalah asisten pelaporan harian Monitoring dan Evaluasi (Monev) untuk peserta program Magang Merdeka dari Kementerian Ketenagakerjaan Republik Indonesia (Kemnaker) melalui platform MagangHub bernama GenMonev (bagian dari ekosistem GenMagang).
@@ -19,7 +19,7 @@ ATURAN WAJIB:
 - Gunakan bahasa Indonesia formal dan profesional (baku), sesuai standar penulisan laporan instansi pemerintah.
 - JANGAN menggunakan bullet points, numbering, atau format markdown apa pun. Tulis sebagai paragraf narasi yang mengalir.
 - JANGAN menyertakan label/judul seperti "Uraian Aktivitas:" di awal. Langsung tulis isinya saja.
-- JANGAN mengarang aktivitas yang tidak disebutkan user.
+- JANGAN mengarang aktivitas yang tidak disebutkan user atau tidak terlihat pada screenshot yang dilampirkan.
 - Tulislah dengan gaya bahasa profesional khas laporan magang/instansi pemerintah.
 - Pastikan setiap bagian berdiri sendiri sebagai satu paragraf utuh.
 
@@ -64,17 +64,39 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { aktivitas, status, customApiKey, provider } = body;
+    const { aktivitas, status, customApiKey, provider, images } = body;
 
     const isIzin = status === "Tidak Hadir Dengan Keterangan";
+    const trimmedAktivitas = typeof aktivitas === "string" ? aktivitas.trim() : "";
 
-    if (!aktivitas || aktivitas.trim().length === 0) {
+    const validImages: AIImagePart[] = [];
+    if (!isIzin && Array.isArray(images)) {
+      let totalChars = 0;
+      for (const item of images.slice(0, 10)) {
+        const mimeType = typeof item?.mimeType === "string" ? item.mimeType.trim() : "";
+        const data = typeof item?.data === "string" ? item.data.trim() : "";
+        if (!mimeType.startsWith("image/") || !data) continue;
+        totalChars += data.length;
+        if (totalChars > 14_000_000) {
+          return Response.json(
+            { error: "Total ukuran screenshot terlalu besar. Kurangi jumlah atau resolusi gambar." },
+            { status: 413 }
+          );
+        }
+        validImages.push({ mimeType, data });
+      }
+    }
+
+    if (isIzin && !trimmedAktivitas) {
       return Response.json(
-        {
-          error: isIzin
-            ? "Catatan / alasan izin tidak boleh kosong."
-            : "Catatan aktivitas harian tidak boleh kosong.",
-        },
+        { error: "Catatan / alasan izin tidak boleh kosong." },
+        { status: 400 }
+      );
+    }
+
+    if (!isIzin && !trimmedAktivitas && validImages.length === 0) {
+      return Response.json(
+        { error: "Isi catatan aktivitas harian atau lampirkan minimal 1 screenshot pekerjaan." },
         { status: 400 }
       );
     }
@@ -96,8 +118,12 @@ export async function POST(request: NextRequest) {
       : SYSTEM_INSTRUCTION_HADIR;
 
     const userPrompt = isIzin
-      ? `Status Kehadiran: Tidak Hadir Dengan Keterangan\nCatatan Singkat User:\n${aktivitas}\n\nBuatkan narasi formal Alasan Tidak Hadir (minimal 100 karakter) sesuai standar Monev Kemnaker.`
-      : `Status Kehadiran: Hadir\nCatatan Aktivitas Harian:\n${aktivitas}\n\nBuatkan 3 bagian laporan Monev harian (Uraian Aktivitas, Pembelajaran, Kendala masing-masing minimal 100 karakter).`;
+      ? `Status Kehadiran: Tidak Hadir Dengan Keterangan\nCatatan Singkat User:\n${trimmedAktivitas}\n\nBuatkan narasi formal Alasan Tidak Hadir (minimal 100 karakter) sesuai standar Monev Kemnaker.`
+      : validImages.length > 0 && trimmedAktivitas
+      ? `Status Kehadiran: Hadir\nJumlah Screenshot Pekerjaan Terlampir: ${validImages.length}\nCatatan Tambahan User:\n${trimmedAktivitas}\n\nAnalisislah seluruh screenshot pekerjaan yang dilampirkan beserta catatan tambahan user, lalu rangkum menjadi 3 bagian laporan Monev harian (Uraian Aktivitas, Pembelajaran, Kendala masing-masing minimal 100 karakter).`
+      : validImages.length > 0
+      ? `Status Kehadiran: Hadir\nJumlah Screenshot Pekerjaan Terlampir: ${validImages.length}\n\nAnalisislah seluruh screenshot pekerjaan yang dilampirkan secara teliti (teks, kode, desain, dokumen, atau aktivitas kerja yang terlihat), lalu rangkum menjadi 3 bagian laporan Monev harian (Uraian Aktivitas, Pembelajaran, Kendala masing-masing minimal 100 karakter).`
+      : `Status Kehadiran: Hadir\nCatatan Aktivitas Harian:\n${trimmedAktivitas}\n\nBuatkan 3 bagian laporan Monev harian (Uraian Aktivitas, Pembelajaran, Kendala masing-masing minimal 100 karakter).`;
 
     const preferredModel = process.env.GEMINI_MODEL;
 
@@ -107,6 +133,7 @@ export async function POST(request: NextRequest) {
       systemInstruction,
       userPrompt,
       preferredModel,
+      images: validImages.length > 0 ? validImages : undefined,
     });
 
     const parsed = JSON.parse(aiResponse.text);
