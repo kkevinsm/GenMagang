@@ -229,6 +229,7 @@ export default function GenMonevDashboard() {
   const [currentTime, setCurrentTime] = useState("");
   const [currentDate, setCurrentDate] = useState("");
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [showExtensionModal, setShowExtensionModal] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [apiKeyError, setApiKeyError] = useState("");
@@ -779,23 +780,24 @@ ${report.alasan_tidak_hadir || ""}`;
 
           {/* Right Header Statuses & Actions */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {/* Quick Switch to Notulis (Full pill on sm+, compact icon on mobile) */}
-            <Link
-              href="/notulen"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold text-slate-700 bg-white/75 hover:bg-white border border-slate-200/70 shadow-2xs hover:border-slate-300 transition-all whitespace-nowrap shrink-0"
-              title="Buka GenNotulis"
+            {/* Optional Browser Auto-Open Extension Modal Trigger */}
+            <button
+              type="button"
+              onClick={() => setShowExtensionModal(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold text-slate-700 bg-white/75 hover:bg-white border border-slate-200/70 shadow-2xs hover:border-slate-300 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              title="Unduh Ekstensi Browser Auto-Open GenMonev (16:00 Weekdays)"
             >
-              <i className="mdi mdi-file-document-edit-outline text-blue-600 text-sm" />
-              <span>Buka GenNotulis</span>
-              <i className="mdi mdi-arrow-right text-xs" />
-            </Link>
-            <Link
-              href="/notulen"
-              className="inline-flex sm:hidden items-center justify-center w-8 h-8 rounded-full text-slate-700 bg-white/75 hover:bg-white border border-slate-200/70 shadow-2xs transition-all shrink-0"
-              title="Buka GenNotulis"
+              <i className="mdi mdi-puzzle-outline text-emerald-600 text-sm" />
+              <span>Ekstensi Auto-Open</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowExtensionModal(true)}
+              className="inline-flex sm:hidden items-center justify-center w-8 h-8 rounded-full text-slate-700 bg-white/75 hover:bg-white border border-slate-200/70 shadow-2xs transition-all cursor-pointer shrink-0"
+              title="Ekstensi Auto-Open GenMonev (16:00 Weekdays)"
             >
-              <i className="mdi mdi-file-document-edit-outline text-blue-600 text-sm" />
-            </Link>
+              <i className="mdi mdi-puzzle-outline text-emerald-600 text-sm" />
+            </button>
 
             {/* Kemnaker Auth Status (Only shown if connected, keeping navbar neat and clean like Image 2) */}
             {kemnakerToken && (
@@ -1884,6 +1886,120 @@ ${report.alasan_tidak_hadir || ""}`;
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Browser Extension Modal (Optional Auto-Open 16:00 Weekdays) ─── */}
+      {showExtensionModal && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowExtensionModal(false);
+            }
+          }}
+        >
+          <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-slate-200/80 p-5 sm:p-7 animate-scale-in">
+            <div className="flex items-start justify-between mb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center border border-emerald-100 shrink-0">
+                  <i className="mdi mdi-puzzle-outline text-xl" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Ekstensi Browser Auto-Open
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Chrome &middot; Brave &middot; Edge &middot; Arc (Basis Chromium)
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowExtensionModal(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 transition-colors text-slate-400 cursor-pointer"
+                aria-label="Tutup modal ekstensi"
+              >
+                <i className="mdi mdi-close text-xl" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 mb-4 leading-relaxed">
+              Opsional untuk pengguna laptop/desktop yang ingin browser <strong>otomatis membuka halaman GenMonev setiap hari kerja pukul 16:00</strong> sesuai jam lokal perangkat (bisa diubah ke WIB di popup ekstensi).
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+              <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                <div className="font-bold text-xs text-emerald-900 flex items-center gap-1.5 mb-0.5">
+                  <i className="mdi mdi-clock-check-outline text-emerald-600" />
+                  <span>16:00 Weekdays</span>
+                </div>
+                <p className="text-[11px] text-emerald-800/80 leading-snug">
+                  Aktif Senin–Jumat, jam &amp; zona waktu bisa diatur.
+                </p>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/70">
+                <div className="font-bold text-xs text-blue-900 flex items-center gap-1.5 mb-0.5">
+                  <i className="mdi mdi-restore text-blue-600" />
+                  <span>Catch-up Harian</span>
+                </div>
+                <p className="text-[11px] text-blue-800/80 leading-snug">
+                  Telat buka browser lewat 16:00 tetap dibuka 1&times;.
+                </p>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="font-bold text-xs text-slate-800 flex items-center gap-1.5 mb-0.5">
+                  <i className="mdi mdi-tab-unselected text-slate-600" />
+                  <span>Anti-Duplikat</span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  Fokus ke tab GenMonev jika sudah terbuka.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 sm:p-4 mb-5">
+              <div className="text-xs font-bold text-slate-800 mb-2 flex items-center gap-1.5">
+                <i className="mdi mdi-google-chrome text-slate-600 text-sm" />
+                <span>Cara Pasang (4 Langkah Singkat)</span>
+              </div>
+              <ol className="text-xs text-slate-600 space-y-1.5 list-decimal list-inside leading-relaxed">
+                <li>
+                  Klik tombol <strong>Unduh Ekstensi (.zip)</strong> di bawah lalu ekstrak foldernya.
+                </li>
+                <li>
+                  Buka <code className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-mono text-slate-800">chrome://extensions</code> (atau <code className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-mono text-slate-800">edge://extensions</code>).
+                </li>
+                <li>
+                  Aktifkan toggle <strong>Developer mode</strong> di pojok kanan atas.
+                </li>
+                <li>
+                  Klik <strong>Load unpacked</strong> dan pilih folder hasil ekstrak tadi.
+                </li>
+              </ol>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowExtensionModal(false)}
+                className="sm:w-32 py-2.5 rounded-full bg-slate-100 text-slate-700 text-sm font-semibold hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                Tutup
+              </button>
+              <a
+                href="/downloads/genmonev-auto-open.zip"
+                download="genmonev-auto-open.zip"
+                className="flex-1 py-2.5 px-4 rounded-full bg-gradient-to-br from-[#134f5c] to-[#10b981] text-white text-sm font-bold hover:brightness-105 active:brightness-95 transition-[filter,box-shadow] cursor-pointer flex items-center justify-center gap-2 shadow-[0_4px_14px_rgba(19,79,92,0.25)]"
+              >
+                <i className="mdi mdi-download text-base" />
+                <span>Unduh Ekstensi (.zip)</span>
+              </a>
+            </div>
           </div>
         </div>
       )}

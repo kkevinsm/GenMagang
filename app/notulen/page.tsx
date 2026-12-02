@@ -2054,16 +2054,6 @@ PENTING:
             </div>
 
             <div className="nav-actions">
-              <Link
-                href="/monev"
-                className="btn-ghost-sm monev-nav-btn"
-                title="Buka Asisten Laporan Monev Kemnaker"
-              >
-                <i className="mdi mdi-calendar-check-outline text-emerald-600" />
-                <span className="monev-nav-label">Buka GenMonev</span>
-                <i className="mdi mdi-arrow-right text-xs monev-nav-label" />
-              </Link>
-
               <button
                 className="quick-search-trigger"
                 onClick={() => setIsQuickSearchOpen(true)}

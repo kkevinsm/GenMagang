@@ -9,7 +9,8 @@
     "lint": "eslint",
     "cloudflare:build": "opennextjs-cloudflare build",
     "cloudflare:preview": "opennextjs-cloudflare preview",
-    "cloudflare:deploy": "opennextjs-cloudflare deploy"
+    "cloudflare:deploy": "opennextjs-cloudflare deploy",
+    "extension:pack": "mkdir -p public/downloads && rm -f public/downloads/genmonev-auto-open.zip && (cd extension && zip -rq ../public/downloads/genmonev-auto-open.zip . -x '*.DS_Store')"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
