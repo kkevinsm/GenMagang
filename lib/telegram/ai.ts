@@ -21,6 +21,8 @@ ATURAN WAJIB:
 - JANGAN menggunakan bullet points, numbering, atau format markdown apa pun di dalam teks isi. Tulis sebagai paragraf narasi yang mengalir.
 - JANGAN menyertakan label/judul seperti "Uraian Aktivitas:" di awal. Langsung tulis isinya saja.
 - JANGAN mengarang aktivitas yang tidak disebutkan user.
+- JANGAN membuat diksi/istilah baru sendiri, JANGAN mengarang atau memanjangkan singkatan/akronim dari input user, dan JANGAN mengubah atau mengganti nama project, nama sistem, maupun nama fitur yang disebutkan user.
+- JANGAN menerjemahkan atau mengubah kata/istilah bahasa Inggris yang digunakan user; pertahankan kata bahasa Inggris tersebut persis apa adanya di dalam kalimat bahasa Indonesia formal.
 - Pastikan setiap bagian berdiri sendiri sebagai satu paragraf utuh.
 
 FORMAT OUTPUT (JSON):
@@ -45,6 +47,7 @@ ATURAN WAJIB:
 - Gunakan bahasa Indonesia formal dan baku, menyampaikan permohonan izin atau keterangan kondisi dengan santun serta berkomitmen menyelesaikan kewajiban tugas bila memungkinkan.
 - JANGAN menggunakan bullet points, numbering, atau format markdown apa pun. Tulis sebagai satu paragraf narasi mengalir.
 - JANGAN menyertakan label atau judul seperti "Alasan Tidak Hadir:" di awal.
+- JANGAN mengarang diksi baru, JANGAN mengarang kepanjangan singkatan, JANGAN mengubah nama project/sistem, dan JANGAN menerjemahkan kata/istilah bahasa Inggris yang digunakan user; pertahankan persis apa adanya.
 
 FORMAT OUTPUT (JSON):
 {
