@@ -383,20 +383,27 @@ if ($requestPath === '/api/kemnaker/submit-attendance' && $_SERVER['REQUEST_METH
     $monevApi = 'https://monev-api.maganghub.kemnaker.go.id/api/v1';
     $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
+    $status = $payload['status'] ?? '';
     $monevPayload = [
         'date' => $payload['date'] ?? '',
-        'status' => $payload['status'] ?? '',
+        'status' => $status,
     ];
 
-    if (($payload['status'] ?? '') === 'PRESENT') {
+    if (!empty($payload['participant_id'])) {
+        $monevPayload['participant_id'] = $payload['participant_id'];
+    }
+
+    if ($status === 'PRESENT') {
         $monevPayload['activity_log'] = $payload['activity_log'] ?? '';
         $monevPayload['lesson_learned'] = $payload['lesson_learned'] ?? '';
         $monevPayload['obstacles'] = $payload['obstacles'] ?? '';
-    } else if (($payload['status'] ?? '') === 'ON_LEAVE') {
-        $monevPayload['activity_log'] = $payload['leave_reason'] ?? $payload['activity_log'] ?? '';
+        $targetUrl = "$monevApi/attendances/with-daily-log";
+    } else {
+        $monevPayload['leave_reason'] = $payload['leave_reason'] ?? $payload['activity_log'] ?? '';
+        $targetUrl = "$monevApi/attendances";
     }
 
-    $ch = curl_init("$monevApi/attendances/with-daily-log");
+    $ch = curl_init($targetUrl);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST => true,

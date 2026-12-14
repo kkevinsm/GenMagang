@@ -129,6 +129,50 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (
+      payload.status !== "PRESENT" &&
+      upstreamRes &&
+      !upstreamRes.ok &&
+      typeof data?.error === "string" &&
+      data.error.includes("PRESENT")
+    ) {
+      // Fallback langsung ke /attendances jika proxy remote belum ter-update ke routing baru
+      try {
+        const directPayload: Record<string, unknown> = {
+          date: payload.date,
+          status: payload.status,
+          leave_reason: payload.leave_reason ?? "",
+        };
+        if (payload.participant_id) {
+          directPayload.participant_id = payload.participant_id;
+        }
+        const directRes = await fetch("https://monev-api.maganghub.kemnaker.go.id/api/v1/attendances", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            Authorization: `Bearer ${token}`,
+            "User-Agent": upstreamHeaders["User-Agent"],
+          },
+          body: JSON.stringify(directPayload),
+        });
+        const directData = await directRes.json().catch(() => null);
+        if (directRes.ok) {
+          return Response.json({
+            success: true,
+            message: directData?.message || "Laporan absensi berhasil dikirim ke Monev Kemnaker.",
+            data: directData?.data || directData || null,
+          });
+        }
+        if (directData?.message || directData?.error) {
+          upstreamRes = directRes;
+          data = { error: directData.message || directData.error };
+        }
+      } catch (directErr) {
+        console.warn("Direct non-PRESENT fallback failed:", directErr);
+      }
+    }
+
     if (upstreamRes?.status === 401) {
       return Response.json(
         {

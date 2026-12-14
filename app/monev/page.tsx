@@ -701,7 +701,8 @@ export default function GenMonevDashboard() {
       } else if (kemnakerStatus === "ON_LEAVE") {
         const leaveText = (report?.alasan_tidak_hadir || aktivitas).trim();
         payloadData.leave_reason = leaveText;
-        payloadData.activity_log = leaveText;
+      } else if (kemnakerStatus === "ABSENT") {
+        payloadData.leave_reason = "";
       }
 
       const res = await fetch("/api/kemnaker/submit", {
