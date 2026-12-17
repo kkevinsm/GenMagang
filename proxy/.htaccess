@@ -5,3 +5,7 @@
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^(.*)$ index.php [QSA,L]
 </IfModule>
+
+<Files "config.php">
+    Require all denied
+</Files>

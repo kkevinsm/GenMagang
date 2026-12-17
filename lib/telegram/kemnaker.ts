@@ -32,6 +32,7 @@ export async function loginKemnaker(username: string, password: string): Promise
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...(process.env.KEMNAKER_PROXY_SECRET ? { "X-Proxy-Secret": process.env.KEMNAKER_PROXY_SECRET } : {}),
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
       },
@@ -80,6 +81,7 @@ export async function submitAttendanceToKemnaker(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...(process.env.KEMNAKER_PROXY_SECRET ? { "X-Proxy-Secret": process.env.KEMNAKER_PROXY_SECRET } : {}),
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
       },

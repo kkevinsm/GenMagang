@@ -1,20 +1,9 @@
 <?php
 /**
  * GenMagang Kemnaker Proxy
- * Menangani CORS dan meneruskan request login/absensi langsung ke Kemnaker
+ * Meneruskan request login/absensi langsung ke Kemnaker
  * tanpa melalui absen-hub.web.id
  */
-
-// Izinkan CORS dari semua domain (termasuk genmagang.vercel.app, genmagang.web.id dan localhost)
-header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
-
-// Handle preflight request dari browser
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(204);
-    exit;
-}
 
 // Dapatkan path URL yang diminta
 $requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
@@ -27,6 +16,23 @@ if ($requestPath === '/' || $requestPath === '' || $requestPath === '/index.php'
         'service' => 'GenMagang Kemnaker Direct Proxy',
         'message' => 'Server proxy aktif — koneksi langsung ke Kemnaker (tanpa absen-hub).'
     ], JSON_PRETTY_PRINT);
+    exit;
+}
+
+// ── Autentikasi shared secret (hanya Worker GenMagang yang boleh memanggil) ──
+$secretFile = __DIR__ . '/config.php';
+$expectedSecret = getenv('GENMAGANG_PROXY_SECRET') ?: (is_file($secretFile) ? (include $secretFile) : '');
+if (!is_string($expectedSecret) || strlen($expectedSecret) < 16) {
+    header('Content-Type: application/json; charset=utf-8');
+    http_response_code(503);
+    echo json_encode(['error' => 'Proxy belum dikonfigurasi (secret kosong).']);
+    exit;
+}
+$providedSecret = $_SERVER['HTTP_X_PROXY_SECRET'] ?? '';
+if (!hash_equals($expectedSecret, $providedSecret)) {
+    header('Content-Type: application/json; charset=utf-8');
+    http_response_code(403);
+    echo json_encode(['error' => 'Forbidden']);
     exit;
 }
 

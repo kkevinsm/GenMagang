@@ -89,6 +89,9 @@ export async function POST(request: NextRequest) {
     if (clientIp) {
       upstreamHeaders["X-Forwarded-For"] = clientIp;
     }
+    if (process.env.KEMNAKER_PROXY_SECRET) {
+      upstreamHeaders["X-Proxy-Secret"] = process.env.KEMNAKER_PROXY_SECRET;
+    }
 
     const payloadStr = JSON.stringify({ token, payload });
 

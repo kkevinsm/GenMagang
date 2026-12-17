@@ -105,7 +105,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Determine API key: prefer custom key from client, fallback to env
-    const apiKey = (customApiKey || "").trim() || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY;
+    const apiKey = (customApiKey || "").trim();
     if (!apiKey) {
       return Response.json(
         {

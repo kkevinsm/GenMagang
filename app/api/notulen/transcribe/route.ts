@@ -968,12 +968,7 @@ export async function POST(request: NextRequest) {
 
     const isClientChunk = chunkTotal > 0 && chunkIndex >= 0;
 
-    const key =
-      apiKeyInput.trim() ||
-      process.env.GEMINI_API_KEY ||
-      process.env.OPENAI_API_KEY ||
-      process.env.ANTHROPIC_API_KEY ||
-      "";
+    const key = apiKeyInput.trim();
 
     if (!key) {
       return Response.json(

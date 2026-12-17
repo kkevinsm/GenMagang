@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
         ? fileName.trim().slice(0, 120)
         : "meeting-media";
 
-    const key = (apiKey || "").trim() || process.env.GEMINI_API_KEY || "";
+    const key = (apiKey || "").trim();
     if (!key) {
       return Response.json(
         { error: "API Key Gemini diperlukan untuk upload file media." },

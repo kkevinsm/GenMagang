@@ -49,3 +49,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .git_backup
+
+# proxy secret (jangan dikomit)
+proxy/config.php

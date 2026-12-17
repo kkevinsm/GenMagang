@@ -194,11 +194,7 @@ export async function POST(request: NextRequest) {
       mediaType,         // "audio" | "video"
     } = body;
 
-    const key =
-      (apiKey || "").trim() ||
-      process.env.GEMINI_API_KEY ||
-      process.env.OPENAI_API_KEY ||
-      process.env.ANTHROPIC_API_KEY;
+    const key = (apiKey || "").trim();
 
     if (!key) {
       return Response.json(
