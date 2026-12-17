@@ -137,6 +137,9 @@ export async function POST(request: NextRequest) {
       userPrompt,
       preferredModel,
       images: validImages.length > 0 ? validImages : undefined,
+      fastMode: true,
+      maxOutputTokens: 1024,
+      timeoutMs: validImages.length > 0 ? 30000 : 15000,
     });
 
     const parsed = JSON.parse(aiResponse.text);

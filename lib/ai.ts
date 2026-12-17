@@ -80,6 +80,13 @@ const geminiModelsCache = new Map<string, CachedGeminiModels>();
 /** Cadangan saat daftar model tidak bisa diambil (jaringan/key kosong). Alias *-latest tidak ikut deprecated. */
 export const DEFAULT_GEMINI_MODELS: string[] = ["gemini-flash-latest", "gemini-flash-lite-latest"];
 
+/** Urutan model cepat untuk tugas ringkas (GenMonev) tanpa menunggu round-trip list models. */
+export const FAST_GEMINI_MODELS: string[] = [
+  "gemini-2.5-flash",
+  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
+];
+
 /**
  * Urutan prioritas: khusus keluarga Gemini Flash (flash -> flash-lite), versi tertinggi lebih dulu.
  * Model transcribe (limit 10k TPM) dan pro (limit 0 di Free Tier) dikecualikan agar tidak memicu 429.
@@ -296,61 +303,88 @@ async function callGemini(
   systemInstruction: string,
   userPrompt: string,
   timeoutMs = 45000,
-  images?: AIImagePart[]
+  images?: AIImagePart[],
+  options?: { maxOutputTokens?: number; disableThinking?: boolean }
 ): Promise<{ text?: string; error?: string; status?: number }> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const sendRequest = async (includeThinkingConfig: boolean) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
-    const parts: any[] = [{ text: userPrompt }];
-    if (images && images.length > 0) {
-      for (const img of images) {
-        parts.push({
-          inlineData: {
-            mimeType: img.mimeType,
-            data: img.data,
-          },
-        });
+    try {
+      const parts: any[] = [{ text: userPrompt }];
+      if (images && images.length > 0) {
+        for (const img of images) {
+          parts.push({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.data,
+            },
+          });
+        }
       }
-    }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{ text: systemInstruction }],
-        },
-        contents: [
-          {
-            parts,
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.2,
+        topP: 0.9,
+        maxOutputTokens: options?.maxOutputTokens ?? 8192,
+        responseMimeType: "application/json",
+      };
+
+      if (includeThinkingConfig) {
+        const lowerModel = model.toLowerCase();
+        if (lowerModel.includes("gemini-3")) {
+          generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+        } else if (lowerModel.includes("2.5") || lowerModel.includes("flash-latest")) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+      }
+
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: {
+            parts: [{ text: systemInstruction }],
           },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          topP: 0.9,
-          maxOutputTokens: 8192,
-          responseMimeType: "application/json",
-        },
-      }),
-      signal: controller.signal,
-    });
+          contents: [
+            {
+              parts,
+            },
+          ],
+          generationConfig,
+        }),
+        signal: controller.signal,
+      });
 
-    clearTimeout(timeoutId);
-    const data = await res.json().catch(() => null);
+      clearTimeout(timeoutId);
+      const data = await res.json().catch(() => null);
 
-    if (res.ok && data) {
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return { text };
+      if (res.ok && data) {
+        const candidateParts: any[] = data?.candidates?.[0]?.content?.parts || [];
+        const text =
+          candidateParts.find((p) => typeof p?.text === "string" && !p?.thought)?.text ||
+          candidateParts[0]?.text;
+        if (text) return { text };
+      }
+
+      const errMsg = data?.error?.message || `HTTP ${res.status}`;
+      return { error: errMsg, status: res.status };
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      return { error: err?.message || "Timeout", status: 500 };
     }
+  };
 
-    const errMsg = data?.error?.message || `HTTP ${res.status}`;
-    return { error: errMsg, status: res.status };
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    return { error: err?.message || "Timeout", status: 500 };
+  const firstAttempt = await sendRequest(Boolean(options?.disableThinking));
+  if (
+    options?.disableThinking &&
+    firstAttempt.status === 400 &&
+    firstAttempt.error?.toLowerCase().includes("thinking")
+  ) {
+    return sendRequest(false);
   }
+  return firstAttempt;
 }
 
 export async function generateWithAI({
@@ -361,6 +395,8 @@ export async function generateWithAI({
   preferredModel,
   timeoutMs = 60000,
   images,
+  fastMode = false,
+  maxOutputTokens,
 }: {
   apiKey: string;
   provider?: string;
@@ -369,6 +405,8 @@ export async function generateWithAI({
   preferredModel?: string;
   timeoutMs?: number;
   images?: AIImagePart[];
+  fastMode?: boolean;
+  maxOutputTokens?: number;
 }): Promise<{
   text: string;
   model: string;
@@ -379,66 +417,83 @@ export async function generateWithAI({
 
   const baseModels =
     activeProvider === "gemini"
-      ? await resolveGeminiModels(apiKey)
+      ? fastMode
+        ? FAST_GEMINI_MODELS
+        : await resolveGeminiModels(apiKey)
       : providerMeta.defaultModels;
 
   const candidateModels = preferredModel
     ? [preferredModel, ...baseModels.filter((m) => m !== preferredModel)]
     : [...baseModels];
 
-  let chosenText: string | null = null;
-  let chosenModel: string | null = null;
   let lastError = "";
+  const attempted = new Set<string>();
 
-  for (const model of candidateModels) {
-    let result: { text?: string; error?: string; status?: number };
+  const runModelLoop = async (
+    models: string[]
+  ): Promise<{ text: string; model: string } | null> => {
+    for (const model of models) {
+      if (attempted.has(model)) continue;
+      attempted.add(model);
 
-    if (activeProvider === "openai") {
-      result = await callOpenAICompatible(
-        "https://api.openai.com/v1/chat/completions",
-        apiKey,
-        model,
-        systemInstruction,
-        userPrompt,
-        timeoutMs,
-        true,
-        images
-      );
-    } else if (activeProvider === "xai") {
-      result = await callOpenAICompatible(
-        "https://api.x.ai/v1/chat/completions",
-        apiKey,
-        model,
-        systemInstruction,
-        userPrompt,
-        timeoutMs,
-        false,
-        images
-      );
-    } else if (activeProvider === "anthropic") {
-      result = await callAnthropic(apiKey, model, systemInstruction, userPrompt, timeoutMs, images);
-    } else {
-      result = await callGemini(apiKey, model, systemInstruction, userPrompt, timeoutMs, images);
-    }
+      let result: { text?: string; error?: string; status?: number };
 
-    if (result.text) {
-      chosenText = result.text;
-      chosenModel = model;
-      break;
-    }
+      if (activeProvider === "openai") {
+        result = await callOpenAICompatible(
+          "https://api.openai.com/v1/chat/completions",
+          apiKey,
+          model,
+          systemInstruction,
+          userPrompt,
+          timeoutMs,
+          true,
+          images
+        );
+      } else if (activeProvider === "xai") {
+        result = await callOpenAICompatible(
+          "https://api.x.ai/v1/chat/completions",
+          apiKey,
+          model,
+          systemInstruction,
+          userPrompt,
+          timeoutMs,
+          false,
+          images
+        );
+      } else if (activeProvider === "anthropic") {
+        result = await callAnthropic(apiKey, model, systemInstruction, userPrompt, timeoutMs, images);
+      } else {
+        result = await callGemini(apiKey, model, systemInstruction, userPrompt, timeoutMs, images, {
+          maxOutputTokens,
+          disableThinking: fastMode,
+        });
+      }
 
-    if (result.error) {
-      lastError = `[${model}]: ${result.error}`;
-      if (
-        result.status === 401 ||
-        (result.status === 400 && result.error.toLowerCase().includes("api key not valid"))
-      ) {
-        throw new Error(`API Key untuk ${providerMeta.name} tidak valid. Periksa kembali API Key Anda.`);
+      if (result.text) {
+        return { text: result.text, model };
+      }
+
+      if (result.error) {
+        lastError = `[${model}]: ${result.error}`;
+        if (
+          result.status === 401 ||
+          (result.status === 400 && result.error.toLowerCase().includes("api key not valid"))
+        ) {
+          throw new Error(`API Key untuk ${providerMeta.name} tidak valid. Periksa kembali API Key Anda.`);
+        }
       }
     }
+    return null;
+  };
+
+  let chosen = await runModelLoop(candidateModels);
+
+  if (!chosen && fastMode && activeProvider === "gemini") {
+    const discovered = await resolveGeminiModels(apiKey);
+    chosen = await runModelLoop(discovered);
   }
 
-  if (!chosenText || !chosenModel) {
+  if (!chosen) {
     const isQuotaError =
       lastError.includes("Quota") ||
       lastError.includes("RESOURCE_EXHAUSTED") ||
@@ -456,7 +511,7 @@ export async function generateWithAI({
   }
 
   // Clean markdown json if wrapped
-  let cleaned = chosenText.trim();
+  let cleaned = chosen.text.trim();
   if (cleaned.startsWith("```json")) {
     cleaned = cleaned.replace(/^```json\s*/, "").replace(/\s*```$/, "");
   } else if (cleaned.startsWith("```")) {
@@ -465,7 +520,7 @@ export async function generateWithAI({
 
   return {
     text: cleaned,
-    model: chosenModel,
+    model: chosen.model,
     provider: activeProvider,
   };
 }
