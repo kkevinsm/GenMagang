@@ -304,7 +304,11 @@ async function callGemini(
   userPrompt: string,
   timeoutMs = 45000,
   images?: AIImagePart[],
-  options?: { maxOutputTokens?: number; disableThinking?: boolean }
+  options?: {
+    maxOutputTokens?: number;
+    disableThinking?: boolean;
+    responseSchema?: Record<string, unknown>;
+  }
 ): Promise<{ text?: string; error?: string; status?: number }> {
   const sendRequest = async (includeThinkingConfig: boolean) => {
     const controller = new AbortController();
@@ -329,6 +333,10 @@ async function callGemini(
         maxOutputTokens: options?.maxOutputTokens ?? 8192,
         responseMimeType: "application/json",
       };
+
+      if (options?.responseSchema) {
+        generationConfig.responseSchema = options.responseSchema;
+      }
 
       if (includeThinkingConfig) {
         const lowerModel = model.toLowerCase();
@@ -397,6 +405,7 @@ export async function generateWithAI({
   images,
   fastMode = false,
   maxOutputTokens,
+  responseSchema,
 }: {
   apiKey: string;
   provider?: string;
@@ -407,6 +416,7 @@ export async function generateWithAI({
   images?: AIImagePart[];
   fastMode?: boolean;
   maxOutputTokens?: number;
+  responseSchema?: Record<string, unknown>;
 }): Promise<{
   text: string;
   model: string;
@@ -466,6 +476,7 @@ export async function generateWithAI({
         result = await callGemini(apiKey, model, systemInstruction, userPrompt, timeoutMs, images, {
           maxOutputTokens,
           disableThinking: fastMode,
+          responseSchema,
         });
       }
 

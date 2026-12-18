@@ -9,6 +9,7 @@ import { extractAudioChunksInBrowser, type ClientAudioChunk } from "@/lib/client
 export interface Task {
   id: string;
   text: string;
+  pic?: string;
   due?: string;
   done: boolean;
 }
@@ -244,6 +245,9 @@ export default function NotulenPage() {
   const [genCategory, setGenCategory] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationProgress, setGenerationProgress] = useState<string>("");
+  const [streamingRawText, setStreamingRawText] = useState<string>("");
+  const [streamingSectionLabel, setStreamingSectionLabel] = useState<string>("");
+  const generateAbortControllerRef = useRef<AbortController | null>(null);
   const generatorDraftRestoredRef = useRef(false);
   const [needsBackup, setNeedsBackup] = useState(false);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
@@ -1553,6 +1557,22 @@ export default function NotulenPage() {
   };
 
   // --- STEP 2: GENERATE OFFICIAL NOTULEN DOCUMENT ---
+  const detectCurrentNotulenSection = (raw: string): string => {
+    if (raw.includes('"actionItems"')) return "Menyusun Action Items (Tim, PIC, Deadline)...";
+    if (raw.includes('"summary"')) return "Menyusun Ringkasan Eksekutif...";
+    if (raw.includes('"memos"')) return "Menulis Memo Pembahasan...";
+    if (raw.includes('"decisions"')) return "Mencatat Keputusan Rapat...";
+    if (raw.includes('"agendas"')) return "Menyusun Daftar Agenda...";
+    return "Menyusun Header & Metadata Rapat...";
+  };
+
+  const handleCancelGenerate = () => {
+    if (generateAbortControllerRef.current) {
+      generateAbortControllerRef.current.abort();
+      generateAbortControllerRef.current = null;
+    }
+  };
+
   const handleGenerateMeeting = async () => {
     if (isTranscribing) {
       showToast("⏳ Transkripsi media sedang berlangsung... Mohon tunggu hingga transkrip teks selesai.");
@@ -1571,6 +1591,8 @@ export default function NotulenPage() {
 
     setIsGenerating(true);
     setGenerationProgress("Mempersiapkan data rapat...");
+    setStreamingRawText("");
+    setStreamingSectionLabel("");
 
     const categoryTarget = genCategory || (folders[0] ? folders[0].id : "Umum");
     const titleTarget = genCustomTitle.trim();
@@ -1580,6 +1602,9 @@ export default function NotulenPage() {
         ? localStorage.getItem(STORAGE_KEY_API_KEY) || localStorage.getItem("monev_api_key") || ""
         : "")
     ).trim();
+
+    const abortController = new AbortController();
+    generateAbortControllerRef.current = abortController;
 
     try {
       let generatedData: any = null;
@@ -1600,20 +1625,89 @@ export default function NotulenPage() {
 
           const res = await fetch("/api/notulen/generate", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "x-stream-progress": "1",
+            },
             body: JSON.stringify(requestBody),
+            signal: abortController.signal,
           });
 
-          const resData = await res.json();
-          if (res.ok && resData.data) {
-            generatedData = resData.data;
-            if (resData.model) {
-              showToast(`Diformulasikan oleh ${resData.model}`);
+          const contentType = res.headers.get("content-type") || "";
+
+          if (contentType.includes("application/x-ndjson") && res.body) {
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            let accumulatedRaw = "";
+
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split(/\r?\n/);
+              buffer = lines.pop() ?? "";
+
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line) continue;
+
+                let event: any;
+                try {
+                  event = JSON.parse(line);
+                } catch {
+                  continue;
+                }
+
+                if (event.type === "progress" && event.status) {
+                  setGenerationProgress(event.status);
+                } else if (event.type === "chunk" && typeof event.text === "string") {
+                  accumulatedRaw += event.text;
+                  setStreamingRawText(accumulatedRaw);
+                  setStreamingSectionLabel(detectCurrentNotulenSection(accumulatedRaw));
+                } else if (event.type === "result" && event.data) {
+                  generatedData = event.data;
+                  if (event.model) {
+                    showToast(`Diformulasikan oleh ${event.model}`);
+                  }
+                } else if (event.type === "error") {
+                  const err = new Error(event.error || "Gagal memproses via AI") as Error & {
+                    status?: number;
+                  };
+                  err.status = event.status;
+                  throw err;
+                }
+              }
+            }
+
+            if (!generatedData) {
+              throw new Error("Stream selesai tanpa data notulen yang valid.");
             }
           } else {
-            throw new Error(resData.error || "Gagal memproses via AI");
+            const resData = await res.json();
+            if (res.ok && resData.data) {
+              generatedData = resData.data;
+              if (resData.model) {
+                showToast(`Diformulasikan oleh ${resData.model}`);
+              }
+            } else {
+              const err = new Error(resData.error || "Gagal memproses via AI") as Error & {
+                status?: number;
+              };
+              err.status = res.status;
+              throw err;
+            }
           }
         } catch (apiErr: any) {
+          if (apiErr?.name === "AbortError" || abortController.signal.aborted) {
+            showToast("Proses penyusunan notulen dibatalkan.");
+            return;
+          }
+          if (apiErr?.status === 502) {
+            showToast(apiErr.message || "Validasi skema notulen gagal (502).");
+            return;
+          }
           console.warn("API Error, beralih ke engine cadangan:", apiErr);
           showToast(apiErr.message || "Beralih ke pemroses cadangan...");
           generatedData = generateLocalCorporateNotulen(rawNotesInput || transcriptionResult, titleTarget, categoryTarget, mediaAttachment);
@@ -1632,7 +1726,8 @@ export default function NotulenPage() {
         tasks: (group.tasks || []).map((t: any) => ({
           id: `task-${Date.now()}-${taskCounter++}`,
           text: t.text || "Tugas tindak lanjut",
-          due: t.due || "Segera",
+          pic: typeof t.pic === "string" && t.pic.trim() ? t.pic.trim() : undefined,
+          due: t.due || "Belum ditentukan",
           done: false
         }))
       }));
@@ -1678,8 +1773,11 @@ export default function NotulenPage() {
       console.error(err);
       showToast("Terjadi kendala saat memproses: " + (err.message || "Coba ulangi"));
     } finally {
+      generateAbortControllerRef.current = null;
       setIsGenerating(false);
       setGenerationProgress("");
+      setStreamingRawText("");
+      setStreamingSectionLabel("");
       setUploadProgress(null);
     }
   };
@@ -2692,28 +2790,67 @@ PENTING:
                       </div>
                       <div className="doc-section-body">
                         {activeMeeting.actionItems && activeMeeting.actionItems.length > 0 ? (
-                          activeMeeting.actionItems.map((group, gIdx) => (
-                            <div key={gIdx} className="action-team-group">
-                              <div className="action-team-name">{group.team}:</div>
-                              <ul className="action-team-list">
-                                {(group.tasks || []).map(t => (
-                                  <li key={t.id} className={`action-check-row ${t.done ? 'done' : ''}`}>
-                                    <input
-                                      type="checkbox"
-                                      className="action-checkbox"
-                                      checked={t.done}
-                                      onChange={(e) => handleToggleTask(activeMeeting.id, t.id, e.target.checked)}
-                                      aria-label="Tandai selesai"
-                                    />
-                                    <span className="action-text-content">
-                                      {t.text}
-                                      {t.due && <span className="action-due-date">(Target: {t.due})</span>}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ))
+                          <div style={{ overflowX: "auto" }}>
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                fontSize: "0.88rem",
+                                textAlign: "left",
+                              }}
+                            >
+                              <thead>
+                                <tr style={{ borderBottom: "2px solid rgba(19, 79, 92, 0.16)", color: "#134f5c" }}>
+                                  <th style={{ padding: "8px 10px", width: "36px" }} aria-label="Status" />
+                                  <th style={{ padding: "8px 10px", fontWeight: 700, whiteSpace: "nowrap" }}>Tim</th>
+                                  <th style={{ padding: "8px 10px", fontWeight: 700 }}>Tugas</th>
+                                  <th style={{ padding: "8px 10px", fontWeight: 700, whiteSpace: "nowrap" }}>PIC</th>
+                                  <th style={{ padding: "8px 10px", fontWeight: 700, whiteSpace: "nowrap" }}>Deadline</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {activeMeeting.actionItems.flatMap((group, gIdx) =>
+                                  (group.tasks || []).map((t) => (
+                                    <tr
+                                      key={t.id || `${gIdx}-${t.text}`}
+                                      style={{
+                                        borderBottom: "1px solid rgba(28, 25, 23, 0.08)",
+                                        color: t.done ? "#a8a29e" : "#1c1917",
+                                      }}
+                                    >
+                                      <td style={{ padding: "9px 10px", verticalAlign: "top" }}>
+                                        <input
+                                          type="checkbox"
+                                          className="action-checkbox"
+                                          checked={t.done}
+                                          onChange={(e) => handleToggleTask(activeMeeting.id, t.id, e.target.checked)}
+                                          aria-label="Tandai selesai"
+                                        />
+                                      </td>
+                                      <td style={{ padding: "9px 10px", fontWeight: 600, color: "#134f5c", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                        {group.team}
+                                      </td>
+                                      <td
+                                        style={{
+                                          padding: "9px 10px",
+                                          verticalAlign: "top",
+                                          textDecoration: t.done ? "line-through" : "none",
+                                        }}
+                                      >
+                                        {t.text}
+                                      </td>
+                                      <td style={{ padding: "9px 10px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                        {t.pic?.trim() || "-"}
+                                      </td>
+                                      <td style={{ padding: "9px 10px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                        {t.due?.trim() || "-"}
+                                      </td>
+                                    </tr>
+                                  ))
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
                         ) : (
                           <p className="text-faint"><em>Tidak ada action items tindak lanjut.</em></p>
                         )}
@@ -2773,61 +2910,84 @@ PENTING:
 
                 <div className="action-cards-container">
                   {allActionItemsList.length > 0 ? (
-                    <div className="action-cards-list" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                      {allActionItemsList.map(item => (
-                        <div
-                          key={item.task.id}
-                          className={`action-item-card ${item.task.done ? 'done' : ''}`}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: '12px',
-                            background: '#fff',
-                            padding: '14px 18px',
-                            borderRadius: '10px',
-                            border: '1px solid rgba(28, 25, 23, 0.08)',
-                            boxShadow: '0 1px 3px rgba(28, 25, 23, 0.04)',
-                            transition: 'all 150ms'
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            className="action-checkbox"
-                            checked={item.task.done}
-                            onChange={(e) => handleToggleTask(item.meetingId, item.task.id, e.target.checked)}
-                            style={{ marginTop: '3px' }}
-                          />
-                          <div style={{ flex: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                              <span className="badge-tag badge-project" style={{ fontSize: '0.68rem', padding: '2px 8px' }}>
-                                {item.meetingCategory}
-                              </span>
-                              <span style={{ fontSize: '0.78rem', color: '#134f5c', fontWeight: 600 }}>
-                                {item.team}
-                              </span>
-                            </div>
-                            <div
+                    <div
+                      style={{
+                        overflowX: "auto",
+                        background: "#fff",
+                        borderRadius: "12px",
+                        border: "1px solid rgba(28, 25, 23, 0.08)",
+                        boxShadow: "0 1px 3px rgba(28, 25, 23, 0.04)",
+                      }}
+                    >
+                      <table
+                        style={{
+                          width: "100%",
+                          borderCollapse: "collapse",
+                          fontSize: "0.88rem",
+                          textAlign: "left",
+                        }}
+                      >
+                        <thead>
+                          <tr style={{ borderBottom: "1px solid rgba(28, 25, 23, 0.1)", background: "#fafaf9", color: "#134f5c" }}>
+                            <th style={{ padding: "11px 12px", width: "38px" }} aria-label="Status" />
+                            <th style={{ padding: "11px 12px", fontWeight: 700, whiteSpace: "nowrap" }}>Tim</th>
+                            <th style={{ padding: "11px 12px", fontWeight: 700 }}>Tugas</th>
+                            <th style={{ padding: "11px 12px", fontWeight: 700, whiteSpace: "nowrap" }}>PIC</th>
+                            <th style={{ padding: "11px 12px", fontWeight: 700, whiteSpace: "nowrap" }}>Deadline</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {allActionItemsList.map((item) => (
+                            <tr
+                              key={item.task.id}
                               style={{
-                                fontSize: '0.92rem',
-                                color: item.task.done ? '#a8a29e' : '#1c1917',
-                                textDecoration: item.task.done ? 'line-through' : 'none'
+                                borderBottom: "1px solid rgba(28, 25, 23, 0.06)",
+                                color: item.task.done ? "#a8a29e" : "#1c1917",
                               }}
                             >
-                              {item.task.text}
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px', fontSize: '0.78rem', color: '#78716c' }}>
-                              <span>Target: <strong>{item.task.due || 'Segera'}</strong></span>
-                              <span>•</span>
-                              <button
-                                onClick={() => handleOpenMeetingDetail(item.meetingId)}
-                                style={{ background: 'none', border: 'none', color: '#134f5c', cursor: 'pointer', textDecoration: 'underline', padding: 0, font: 'inherit' }}
+                              <td style={{ padding: "12px", verticalAlign: "top" }}>
+                                <input
+                                  type="checkbox"
+                                  className="action-checkbox"
+                                  checked={item.task.done}
+                                  onChange={(e) => handleToggleTask(item.meetingId, item.task.id, e.target.checked)}
+                                  aria-label="Tandai selesai"
+                                />
+                              </td>
+                              <td style={{ padding: "12px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                <div style={{ fontWeight: 600, color: "#134f5c" }}>{item.team}</div>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px" }}>
+                                  <span className="badge-tag badge-project" style={{ fontSize: "0.66rem", padding: "1px 7px" }}>
+                                    {item.meetingCategory}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenMeetingDetail(item.meetingId)}
+                                    style={{ background: "none", border: "none", color: "#134f5c", cursor: "pointer", textDecoration: "underline", padding: 0, fontSize: "0.75rem" }}
+                                  >
+                                    {item.meetingTitle}
+                                  </button>
+                                </div>
+                              </td>
+                              <td
+                                style={{
+                                  padding: "12px",
+                                  verticalAlign: "top",
+                                  textDecoration: item.task.done ? "line-through" : "none",
+                                }}
                               >
-                                {item.meetingTitle}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
+                                {item.task.text}
+                              </td>
+                              <td style={{ padding: "12px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                {item.task.pic?.trim() || "-"}
+                              </td>
+                              <td style={{ padding: "12px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                <strong>{item.task.due?.trim() || "-"}</strong>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   ) : (
                     <div className="empty-state">
@@ -3623,9 +3783,49 @@ PENTING:
                         <p className="loading-status-text" style={{ marginTop: '14px', marginBottom: '4px' }}>
                           {generationProgress || "Gemini sedang menyusun notulen resmi..."}
                         </p>
-                        <span className="loading-subtext" style={{ marginTop: '6px' }}>
-                          Mengekstrak keputusan teknis dan daftar action items ber-deadline
+                        <span className="loading-subtext" style={{ marginTop: '4px' }}>
+                          {streamingSectionLabel || "Mengekstrak keputusan teknis dan daftar action items ber-deadline"}
                         </span>
+                        {streamingRawText && (
+                          <pre
+                            style={{
+                              marginTop: '12px',
+                              width: '100%',
+                              maxWidth: '520px',
+                              maxHeight: '140px',
+                              overflowY: 'auto',
+                              textAlign: 'left',
+                              fontSize: '0.72rem',
+                              lineHeight: 1.45,
+                              background: 'rgba(15, 23, 42, 0.05)',
+                              border: '1px solid rgba(15, 23, 42, 0.1)',
+                              borderRadius: '8px',
+                              padding: '10px 12px',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-word',
+                              color: '#334155',
+                            }}
+                          >
+                            {streamingRawText.slice(-700)}
+                          </pre>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleCancelGenerate}
+                          style={{
+                            marginTop: '14px',
+                            padding: '6px 16px',
+                            borderRadius: '999px',
+                            border: '1px solid rgba(220, 38, 38, 0.35)',
+                            background: '#fff',
+                            color: '#b91c1c',
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Batal
+                        </button>
                       </div>
                     )}
                   </div>
