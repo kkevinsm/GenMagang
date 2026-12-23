@@ -105,6 +105,28 @@ function compressScreenshotFile(file: File): Promise<ScreenshotItem> {
 
 const MONEV_HISTORY_STORAGE_KEY = "genmonev_submit_history";
 const MONEV_DRAFT_STORAGE_KEY = "genmonev_draft_input";
+const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
+
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      theme?: "light" | "dark" | "auto";
+      callback?: (token: string) => void;
+      "expired-callback"?: () => void;
+      "error-callback"?: () => void;
+    }
+  ) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId?: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
 
 const STATUS_MAP: Record<Status, "PRESENT" | "ON_LEAVE" | "ABSENT"> = {
   Hadir: "PRESENT",
@@ -313,6 +335,11 @@ export default function GenMonevDashboard() {
   const [showKemnakerPassword, setShowKemnakerPassword] = useState(false);
   const [kemnakerLoginLoading, setKemnakerLoginLoading] = useState(false);
   const [kemnakerLoginError, setKemnakerLoginError] = useState("");
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState(TURNSTILE_SITE_KEY);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileError, setTurnstileError] = useState("");
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [submitResult, setSubmitResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [submitHistory, setSubmitHistory] = useState<MonevHistoryItem[]>([]);
@@ -457,10 +484,128 @@ export default function GenMonevDashboard() {
     setShowApiKeyModal(false);
   };
 
+  // Fetch runtime Turnstile Site Key from Worker if not inlined at build time
+  useEffect(() => {
+    if (!showKemnakerModal || turnstileSiteKey) return;
+    let active = true;
+    fetch("/api/kemnaker/login")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && typeof data?.turnstileSiteKey === "string" && data.turnstileSiteKey.trim()) {
+          setTurnstileSiteKey(data.turnstileSiteKey.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [showKemnakerModal, turnstileSiteKey]);
+
+  // Render Cloudflare Turnstile widget when Kemnaker login modal is open
+  useEffect(() => {
+    if (!showKemnakerModal || !turnstileSiteKey) {
+      setTurnstileToken("");
+      setTurnstileError("");
+      return;
+    }
+
+    let cancelled = false;
+
+    const mountWidget = () => {
+      if (cancelled || !turnstileContainerRef.current || !window.turnstile) return;
+      if (turnstileWidgetIdRef.current) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+
+      turnstileWidgetIdRef.current = window.turnstile.render(
+        turnstileContainerRef.current,
+        {
+          sitekey: turnstileSiteKey,
+          theme: "light",
+          callback: (token: string) => {
+            if (cancelled) return;
+            setTurnstileToken(token);
+            setTurnstileError("");
+          },
+          "expired-callback": () => {
+            if (cancelled) return;
+            setTurnstileToken("");
+          },
+          "error-callback": () => {
+            if (cancelled) return;
+            setTurnstileToken("");
+            setTurnstileError("Gagal memuat verifikasi Turnstile. Coba muat ulang halaman.");
+          },
+        }
+      );
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      const scriptId = "cf-turnstile-script";
+      let script = document.getElementById(scriptId) as HTMLScriptElement | null;
+      const onLoad = () => mountWidget();
+
+      if (!script) {
+        script = document.createElement("script");
+        script.id = scriptId;
+        script.src =
+          "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        script.async = true;
+        script.defer = true;
+        script.addEventListener("load", onLoad);
+        script.addEventListener("error", () => {
+          if (!cancelled) {
+            setTurnstileError("Gagal memuat skrip Cloudflare Turnstile.");
+          }
+        });
+        document.head.appendChild(script);
+      } else {
+        script.addEventListener("load", onLoad);
+      }
+
+      return () => {
+        cancelled = true;
+        script?.removeEventListener("load", onLoad);
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.remove(turnstileWidgetIdRef.current);
+          } catch {
+            // ignore
+          }
+          turnstileWidgetIdRef.current = null;
+        }
+      };
+    }
+
+    return () => {
+      cancelled = true;
+      if (turnstileWidgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [showKemnakerModal, turnstileSiteKey]);
+
   const handleKemnakerLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!kemnakerUsername.trim() || !kemnakerPassword) {
       setKemnakerLoginError("Email / No. HP / NIK dan password wajib diisi.");
+      return;
+    }
+
+    if (turnstileSiteKey && !turnstileToken) {
+      setKemnakerLoginError("Harap selesaikan verifikasi keamanan Cloudflare Turnstile.");
       return;
     }
 
@@ -474,6 +619,7 @@ export default function GenMonevDashboard() {
         body: JSON.stringify({
           username: kemnakerUsername.trim(),
           password: kemnakerPassword,
+          turnstileToken: turnstileToken || undefined,
         }),
       });
 
@@ -491,10 +637,19 @@ export default function GenMonevDashboard() {
       }
 
       setKemnakerPassword("");
+      setTurnstileToken("");
       setShowKemnakerModal(false);
       setSubmitResult(null);
     } catch (err: unknown) {
       setKemnakerLoginError(err instanceof Error ? err.message : "Login gagal.");
+      if (turnstileSiteKey && turnstileWidgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.reset(turnstileWidgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        setTurnstileToken("");
+      }
     } finally {
       setKemnakerLoginLoading(false);
     }
@@ -2146,6 +2301,15 @@ ${report.alasan_tidak_hadir || ""}`;
                 </span>
               </div>
 
+              {turnstileSiteKey && (
+                <div className="space-y-1.5">
+                  <div ref={turnstileContainerRef} className="flex justify-center min-h-[65px]" />
+                  {turnstileError && (
+                    <p className="text-[11px] text-center text-red-600">{turnstileError}</p>
+                  )}
+                </div>
+              )}
+
               {kemnakerLoginError && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
                   <i className="mdi mdi-alert-circle text-base text-red-500 shrink-0 mt-0.5" />
@@ -2167,7 +2331,7 @@ ${report.alasan_tidak_hadir || ""}`;
                 </button>
                 <button
                   type="submit"
-                  disabled={kemnakerLoginLoading}
+                  disabled={kemnakerLoginLoading || (Boolean(turnstileSiteKey) && !turnstileToken)}
                   className="flex-1 py-2.5 rounded-full bg-gradient-to-br from-[#134f5c] to-[#10b981] text-white text-sm font-bold hover:brightness-105 active:brightness-95 transition-[filter,box-shadow] cursor-pointer flex items-center justify-center gap-2 shadow-[0_4px_14px_rgba(19,79,92,0.25)] disabled:opacity-50"
                 >
                   {kemnakerLoginLoading ? (

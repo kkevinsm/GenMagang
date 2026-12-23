@@ -12,6 +12,12 @@ export const dynamic = "force-dynamic";
 const PRIMARY_PROXY_BASE = process.env.KEMNAKER_PROXY_BASE_URL || "https://api.genmagang.web.id";
 const FALLBACK_PROXY_BASE = "https://api.mobogen.online";
 
+export async function GET() {
+  return Response.json({
+    turnstileSiteKey: (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim(),
+  });
+}
+
 export async function POST(request: NextRequest) {
   try {
     const rl = checkRateLimit(request, "kemnaker-login", 10, 60_000);
@@ -23,7 +29,7 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { username, password } = body;
+    const { username, password, turnstileToken } = body;
 
     if (!username || !username.trim() || !password) {
       return Response.json(
@@ -33,6 +39,50 @@ export async function POST(request: NextRequest) {
     }
 
     const clientIp = getTrustedClientIp(request);
+
+    const turnstileSecret = (process.env.TURNSTILE_SECRET_KEY || "").trim();
+    if (turnstileSecret) {
+      if (typeof turnstileToken !== "string" || !turnstileToken.trim()) {
+        return Response.json(
+          { error: "Harap selesaikan verifikasi keamanan Cloudflare Turnstile terlebih dahulu." },
+          { status: 400 }
+        );
+      }
+
+      const verifyParams = new URLSearchParams({
+        secret: turnstileSecret,
+        response: turnstileToken.trim(),
+      });
+      if (clientIp) {
+        verifyParams.set("remoteip", clientIp);
+      }
+
+      const verifyController = new AbortController();
+      const verifyTimeout = setTimeout(() => verifyController.abort(), 8000);
+      try {
+        const verifyRes = await fetch(
+          "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: verifyParams.toString(),
+            signal: verifyController.signal,
+          }
+        );
+        const verifyData = (await verifyRes.json().catch(() => null)) as {
+          success?: boolean;
+        } | null;
+
+        if (!verifyRes.ok || !verifyData?.success) {
+          return Response.json(
+            { error: "Verifikasi Cloudflare Turnstile gagal atau kedaluwarsa. Silakan ulangi." },
+            { status: 403 }
+          );
+        }
+      } finally {
+        clearTimeout(verifyTimeout);
+      }
+    }
 
     const upstreamHeaders: Record<string, string> = {
       "Content-Type": "application/json",
